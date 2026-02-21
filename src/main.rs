@@ -1,8 +1,7 @@
 use midir::MidiOutput;
 use midir::os::unix::VirtualOutput;
-use rodio::source::{SineWave, Source};
-use rodio::{OutputStreamBuilder, Sink};
-use std::{thread::sleep, time::Duration};
+use std::time::{Duration, Instant};
+use std::thread::sleep;
 use sysinfo::System;
 
 fn main() {
@@ -11,60 +10,53 @@ fn main() {
     sys.refresh_cpu_usage();
     let number_of_cpus = sys.cpus().len();
 
-    // Setup Rodio
-    let stream_handle =
-        OutputStreamBuilder::open_default_stream().expect("Failed to open audio stream");
-    let mixer = stream_handle.mixer();
-
-    // Create a sink for each CPU core
-    let mut sinks: Vec<Sink> = Vec::new();
-    for _ in 0..number_of_cpus {
-        sinks.push(Sink::connect_new(mixer));
-    }
-
     // Setup MIDI — creates a virtual port visible in GarageBand etc.
     let midi_out = MidiOutput::new("iron-concerto").unwrap();
     let mut conn = midi_out.create_virtual("iron-concerto").unwrap();
     let mut active_notes: Vec<u8> = vec![0u8; number_of_cpus];
 
-    const BEAT: Duration = Duration::from_millis(500);
+    const BEAT: Duration = Duration::from_millis(200);
 
     // Main loop
     loop {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
 
-        // Compute memory-derived values once (same for all cores)
         let memory_pressure = compute_memory_pressure(&sys);
-        let duration = compute_duration(memory_pressure);
-        // Velocity 1–127; velocity 0 on a Note On is treated as Note Off in MIDI
+        // Velocity driven by memory pressure (global)
         let velocity = ((memory_pressure * 127.0) as u8).max(1);
 
-        // Phase 1: Note On for all cores
+        let beat_end = Instant::now() + BEAT;
+
+        // Send Note On for all cores, recording when each note should end
+        let mut note_ends: Vec<Instant> = Vec::with_capacity(number_of_cpus);
         for (i, cpu) in sys.cpus().iter().enumerate() {
-            let channel = i as u8;
             let note = compute_midi_note(cpu.cpu_usage());
-            conn.send(&[0x90 | channel, note, velocity]).unwrap();
+            conn.send(&[0x90 | i as u8, note, velocity]).unwrap();
             active_notes[i] = note;
+            // Inverted: high CPU = short note, low CPU = long sustained note
+            note_ends.push(Instant::now() + compute_note_duration(cpu.cpu_usage()));
         }
 
-        // Hold the note for memory-pressure-derived duration
-        sleep(duration);
+        // Polling loop — send Note Off for each core as its duration expires
+        let mut notes_off = vec![false; number_of_cpus];
+        while Instant::now() < beat_end {
+            for i in 0..number_of_cpus {
+                if !notes_off[i] && Instant::now() >= note_ends[i] {
+                    conn.send(&[0x80 | i as u8, active_notes[i], 0]).unwrap();
+                    notes_off[i] = true;
+                }
+            }
+            sleep(Duration::from_millis(5));
+        }
 
-        // Phase 2: Note Off for all cores
+        // Ensure any notes still held at beat end are turned off
         for i in 0..number_of_cpus {
-            conn.send(&[0x80 | i as u8, active_notes[i], 0]).unwrap();
+            if !notes_off[i] {
+                conn.send(&[0x80 | i as u8, active_notes[i], 0]).unwrap();
+            }
         }
-
-        // Rest until the next beat (saturating_sub prevents underflow if duration > BEAT)
-        sleep(BEAT.saturating_sub(duration));
     }
-}
-
-fn compute_frequency(cpu_usage: f32) -> f32 {
-    let min_freq: f32 = 1000.0;
-    let max_freq: f32 = 10000.0;
-    min_freq * (max_freq / min_freq).powf(cpu_usage / 100.0)
 }
 
 fn compute_midi_note(cpu_usage: f32) -> u8 {
@@ -75,12 +67,13 @@ fn compute_midi_note(cpu_usage: f32) -> u8 {
     scale[index]
 }
 
-fn compute_duration(memory_pressure: f32) -> Duration {
-    let min_duration = Duration::from_millis(100);
-    let max_duration = Duration::from_millis(1000);
-    let duration_ms = min_duration.as_millis() as f32
-        + memory_pressure * (max_duration.as_millis() as f32 - min_duration.as_millis() as f32);
-    Duration::from_millis(duration_ms as u64)
+fn compute_note_duration(cpu_usage: f32) -> Duration {
+    // Inverted: high CPU = short (staccato), low CPU = long (sustained)
+    // Clamp to BEAT max so notes always end within the beat
+    let inverted = 1.0 - (cpu_usage / 100.0);
+    let min_ms = 50.0_f32;
+    let max_ms = 480.0_f32; // just under BEAT (500ms)
+    Duration::from_millis((min_ms + inverted * (max_ms - min_ms)) as u64)
 }
 
 fn compute_memory_pressure(sys: &System) -> f32 {
