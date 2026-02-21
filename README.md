@@ -31,6 +31,7 @@ cargo run -- [OPTIONS]
 | `-b, --beat-ms <ms>` | `200` | Sysinfo refresh interval and note timing base |
 | `-s, --scale <scale>` | `pentatonic` | Musical scale: `pentatonic`, `major`, `minor` |
 | `--sustain` | off | Invert duration mapping (high CPU = long notes) |
+| `--min-velocity <v>` | `50` | Minimum MIDI velocity (loudness floor at idle) |
 
 ### Examples
 
@@ -51,9 +52,9 @@ cargo run -- --sustain --scale major
 |-----------|--------|
 | Pitch | CPU usage per core → scale degree |
 | Note duration | CPU usage per core (inverted by default: high CPU = short) |
-| Velocity | Global memory pressure |
+| Velocity (loudness) | Global CPU average — busier system plays louder |
 
-Each CPU core maps to its own MIDI channel, up to 16 (the MIDI channel limit). Notes are generated independently per core using a polling loop with 5ms resolution.
+Each CPU core maps to its own MIDI channel, up to 16 (the MIDI channel limit). Notes are generated independently per core using a polling loop with 1ms resolution.
 
 ### Connecting to GarageBand
 

@@ -19,6 +19,10 @@ struct Config {
     /// High CPU = long notes (default: high CPU = short/staccato)
     #[arg(long)]
     sustain: bool,
+
+    /// Minimum MIDI velocity (loudness) for notes, driven by global CPU load
+    #[arg(long, default_value_t = 50.0)]
+    min_velocity: f32,
 }
 
 #[derive(Clone, ValueEnum)]
@@ -29,6 +33,7 @@ enum Scale {
 }
 
 impl Scale {
+    /// Returns the MIDI note numbers for this scale, spanning roughly two octaves from C4.
     fn notes(&self) -> &[u8] {
         match self {
             Scale::Pentatonic => &[60, 62, 64, 67, 69, 72, 74, 76, 79, 81], // C D E G A (×2)
@@ -54,12 +59,8 @@ fn main() {
 
     loop {
         sys.refresh_cpu_usage();
-        sys.refresh_memory();
 
-        let memory_pressure = compute_memory_pressure(&sys);
-        // Velocity 1–127; velocity 0 on a Note On is treated as Note Off in MIDI
-        let velocity = ((memory_pressure * 127.0) as u8).max(1);
-
+        let velocity = compute_velocity(sys.global_cpu_usage(), config.min_velocity);
         let beat_end = Instant::now() + beat;
 
         // Send Note On for all cores, recording when each note should end
@@ -82,7 +83,7 @@ fn main() {
                     notes_off[i] = true;
                 }
             }
-            sleep(Duration::from_millis(5));
+            sleep(Duration::from_millis(1));
         }
 
         // Ensure any notes still held at beat end are turned off
@@ -94,12 +95,23 @@ fn main() {
     }
 }
 
+/// Maps global CPU usage to a MIDI velocity in the range `[min_velocity, 127]`.
+/// The floor ensures notes remain audible even at idle CPU loads.
+fn compute_velocity(global_cpu_usage: f32, min_velocity: f32) -> u8 {
+    (min_velocity + (global_cpu_usage / 100.0) * (127.0 - min_velocity)) as u8
+}
+
+/// Maps a single core's CPU usage to a MIDI note number by selecting a scale degree.
+/// 0% usage maps to the lowest note; 100% maps to the highest.
 fn compute_midi_note(cpu_usage: f32, scale: &Scale) -> u8 {
     let notes = scale.notes();
     let index = ((cpu_usage / 100.0) * (notes.len() - 1) as f32).round() as usize;
     notes[index]
 }
 
+/// Computes how long a note should be held for a given core's CPU usage.
+/// In default (staccato) mode, high CPU = short notes; `sustain` inverts this.
+/// Duration is capped just under one beat to avoid overlap with the next cycle.
 fn compute_note_duration(cpu_usage: f32, sustain: bool, beat: Duration) -> Duration {
     // sustain mode: high CPU = long; default: high CPU = short (staccato)
     let ratio = if sustain {
@@ -110,8 +122,4 @@ fn compute_note_duration(cpu_usage: f32, sustain: bool, beat: Duration) -> Durat
     let max_ms = (beat.as_millis() as f32 * 0.96) as u64; // cap just under beat
     let min_ms = 50u64;
     Duration::from_millis(min_ms + (ratio * (max_ms - min_ms) as f32) as u64)
-}
-
-fn compute_memory_pressure(sys: &System) -> f32 {
-    sys.used_memory() as f32 / sys.total_memory() as f32
 }
