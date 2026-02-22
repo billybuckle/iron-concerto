@@ -2,7 +2,7 @@
 
 I'm no musician, but maybe our computers are..
 
-Oh! -- and I barely know Rust, but I wanted to try building something fun with it. So here we are: a CPU sonification tool that turns your machine's activity into music.
+So here we are: a CPU sonification tool that turns your machine's activity into music.
 
 Connect it to GarageBand, Ableton, or any DAW and let your machine compose in real time.
 
